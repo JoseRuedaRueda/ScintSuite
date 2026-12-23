@@ -6,7 +6,9 @@ Jose Rueda: jrrueda@us.es
 Introduced in version 0.10.0
 """
 import os
+import unyt
 import logging
+import h5py
 import numpy as np
 import matplotlib.pyplot as plt
 import scipy.interpolate as scipy_interp
@@ -22,7 +24,7 @@ from ScintSuite._Mapping._Common import _fit_to_model_
 from ScintSuite.SimulationCodes.Common.strikes import Strikes
 from ScintSuite._CustomFitModels import parseModelNames
 from ScintSuite._StrikeMap._ParentStrikeMap import GeneralStrikeMap
-from ScintSuite.SimulationCodes.FILDSIM.execution import get_energy
+from ScintSuite.SimulationCodes.Common import get_energy
 from ScintSuite.SimulationCodes.SINPA._execution import guess_strike_map_name
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
@@ -99,11 +101,10 @@ class FILDINPA_Smap(GeneralStrikeMap):
         :param  GeomID: geometry ID of the database (option 2 to load the map)
         :param  decimals: Number of decimasl to look in the database (opt 2)
         :param  diagnostic: diagnostic to look in the database (opt 2)
-        :param  verbose: print some information in the terminal
+        :param  verbose: print some information in the terminal, deprecated
         """
         if (theta is not None) and (phi is not None):
-            if verbose:
-                logger.warning('Theta and phi present, ignoring filename')
+            logger.warning('Theta and phi present, ignoring filename')
             name = guess_strike_map_name(phi, theta, geomID=GeomID,
                                          decimals=decimals)
             file = os.path.join(Path().ScintSuite, 'Data', 'RemapStrikeMaps',
@@ -132,7 +133,13 @@ class FILDINPA_Smap(GeneralStrikeMap):
         :param  A: mass of the ion, in amu
         :param  Z: charge, in e units
         """
-        dummy = get_energy(self('gyroradius'), B=B, A=A, Z=Z) / 1000.0
+        if not isinstance(B, unyt.unyt_array):
+            B = B * unyt.T
+        if not isinstance(A, unyt.unyt_array):
+            A = A * unyt.amu
+        if not isinstance(Z, unyt.unyt_array):
+            Z = Z * unyt.electron_charge
+        dummy = get_energy(self('gyroradius'), B=B, A=A, Z=Z).to('keV').value
         self._data['e0'] = BasicVariable(name='e0', units='keV', data=dummy)
         self._optionsForEnergy = {
             'B': B,
@@ -210,7 +217,8 @@ class FILDINPA_Smap(GeneralStrikeMap):
                                          confidence_level: float = 0.9544997,
                                          bin_per_sigma: int = 4,
                                          variables: tuple = None,
-                                         verbose: bool = False):
+                                         verbose: bool = False,
+                                         tqdm_disable: bool = False):
         """
         Calculate the resolution associated with each point of the map.
 
@@ -241,7 +249,8 @@ class FILDINPA_Smap(GeneralStrikeMap):
             determination
         :param  variables: Variables where to calculate the resolutions. By
             default, the ones selected for the remapping will be used
-        :param  verbose: Flag to print some information
+        :param  verbose: Flag to print some information, deprecated
+        :param  tqdm_disable: Disable the tqdm progress bar
         """
         if self.strike_points is None:
             logger.info('Trying to load the strike points')
@@ -264,15 +273,12 @@ class FILDINPA_Smap(GeneralStrikeMap):
         namex = 'remap_' + variables[0]
         namey = 'remap_' + variables[1]
         # Get the physical units
-        unitsx = self.strike_points.header['info'][namex]['units']
-        unitsy = self.strike_points.header['info'][namey]['units']
+        unitsx = self.strike_points.df.attrs['units'][namex]
+        unitsy = self.strike_points.df.attrs['units'][namey]
         # first check if the remapped strike points are there
-        if (namex not in self.strike_points.header['info'].keys()
-                or namey not in self.strike_points.header['info'].keys()):
+        if (namex not in self.strike_points.df.keys()
+                or namey not in self.strike_points.df.keys()):
             raise Exception('Non remap data in the strike points object!')
-        else:
-            iix = self.strike_points.header['info'][namex]['i']
-            iiy = self.strike_points.header['info'][namey]['i']
         # Get the names of the variables to fit
         xModel = parseModelNames(diag_options['x_method'])
         yModel = parseModelNames(diag_options['y_method'])
@@ -302,38 +308,38 @@ class FILDINPA_Smap(GeneralStrikeMap):
         self._resolutions['model_' + variables[0]] = diag_options['x_method']
         self._resolutions['model_' + variables[1]] = diag_options['y_method']
         # --- Core: Calculation of the resolution
-        if verbose:
-            logger.info('Calculating resolutions ...')
-        for ix in tqdm(range(nx)):
+        logger.info('Calculating resolutions ...')
+        for ix in tqdm(range(nx), disable=tqdm_disable):
             for iy in range(ny):
                 # -- Select the data:
-                data = self.strike_points.data[ix, iy]
+                datax = self.strike_points.get_from_df(namex, XI_index=ix, gyroradius_index=iy)
+                datay = self.strike_points.get_from_df(namey, XI_index=ix, gyroradius_index=iy)
                 # if there is no enough data, skip this point
-                if self.strike_points.header['counters'][ix, iy] < min_statistics:
+                if len(datax) < min_statistics:
                     continue
                 # -- Prepare the basic bin edges
                 # Prepare the bin edges according to the desired width                    
                 if adaptative:
-                    sigmax = np.std(data[:, iix])
+                    sigmax = np.std(datax)
                     dx = sigmax / float(bin_per_sigma)
-                    sigmay = np.std(data[:, iiy])
+                    sigmay = np.std(datay)
                     dy = sigmay / float(bin_per_sigma)
                 else:
                     dx = diag_options['dx']
                     dy = diag_options['dy']
                 xedges = \
-                    np.arange(start=data[:, iix].min() - dx,
-                              stop=data[:, iix].max() + dx,
+                    np.arange(start=datax.min() - dx,
+                              stop=datax.max() + dx,
                               step=dx)
                 yedges = \
-                    np.arange(start=data[:, iiy].min() - dy,
-                              stop=data[:, iiy].max() + dy,
+                    np.arange(start=datay.min() - dy,
+                              stop=datay.max() + dy,
                               step=dy)
                 # -- fit the x variable
                 params, self._resolutions['fits_' + variables[0]][ix, iy], \
                     self._resolutions['norm_' + variables[0]][ix, iy], unc = \
                     _fit_to_model_(
-                        data[:, iix], bins=xedges,
+                        datax, bins=xedges,
                         model=diag_options['x_method'],
                         confidence_level=confidence_level,
                         uncertainties=calculate_uncertainties)
@@ -348,7 +354,7 @@ class FILDINPA_Smap(GeneralStrikeMap):
                 params, self._resolutions['fits_' + variables[1]][ix, iy], \
                     self._resolutions['norm_' + variables[1]][ix, iy], unc = \
                     _fit_to_model_(
-                        data[:, iiy], bins=yedges,
+                        datay, bins=yedges,
                         model=diag_options['y_method'],
                         confidence_level=confidence_level,
                         uncertainties=calculate_uncertainties)
@@ -362,6 +368,48 @@ class FILDINPA_Smap(GeneralStrikeMap):
         self._calculate_instrument_function_interpolators()
         # self._calculate_position_interpolators()
 
+    def export_phase_space_resolution(self, file: str = None, overwrite: bool = False):
+        """
+        Export the phase space resolution into a .h5 file
+
+        Jose Rueda: jruedaru@uci.edu
+        :param  file: file where to export the data. If None, the name will be
+            deduced from the strike map file, and it will be saved in the same
+            folder than the strike map
+        :param  overwrite: if true, the file will be overwritten if it already
+            exists
+        """
+        if self._resolutions is None:
+            raise Exception('No resolution calculated, cannot export')
+        if file is None:
+            filename, extension = self.file.rsplit('.', 1)
+            file = filename + '_resolution.h5'
+        if os.path.isfile(file) and not overwrite:
+            raise FileExistsError('File %s already exists, set overwrite to True to overwrite it' % file)
+        # Prepare the data to be exported
+        data = {}
+        # Avoid 'fit_', 'norm_' keys, as they are not needed in the export
+        # Only export data and uncertainties
+        variables = [v.name for v in self._to_remap]
+        for var in variables:
+            for key in self._resolutions[var].keys():
+                data[var + '_' + key] = self._resolutions[var][key]
+                try:
+                    data['unc_' + var + '_' + key] = self._resolutions['unc_' + var][key]
+                except KeyError:
+                    pass
+        # Save this to an h5 file
+        with h5py.File(file, 'w') as f:
+            for key in data.keys():
+                f.create_dataset(key, data=data[key])
+            # Add the x and y axis, ie, the variables
+            f.create_dataset('x', data=self.MC_variables[0].data)
+            f.create_dataset('y', data=self.MC_variables[1].data)
+            # Add the names of the variables
+            f.attrs['xname'] = self._to_remap[0].name
+            f.attrs['yname'] = self._to_remap[1].name
+        return
+    
     def _calculate_instrument_function_interpolators(self):
         """
         Calculate the interpolators from phase to resolution parameters
@@ -602,14 +650,9 @@ class FILDINPA_Smap(GeneralStrikeMap):
         # Get the shape of the map
         nx, ny = self.shape
         # Get the index of the colums containing the scintillation position
-        if not remap_in_pixel_space:
-            ix1 = self.strike_points.header['info']['x1']['i']
-            ix2 = self.strike_points.header['info']['x2']['i']
-        else:
-            ix1 = self.strike_points.header['info']['xcam']['i']
-            ix2 = self.strike_points.header['info']['ycam']['i']
         # Loop over the deseired variables
         var_list = [k for k in self._map_interpolators.keys() if k.endswith('pix')==False]
+        camera = True if 'xcam' in self.strike_points.df.keys() else False
         for k in var_list:
             # See if we need to overwrite
             name = 'remap_' + k
@@ -619,48 +662,26 @@ class FILDINPA_Smap(GeneralStrikeMap):
             else:
                 interpolator = k
             was_there = False
-            if name in self.strike_points.header['info'].keys():
+            if name in self.strike_points.df.keys():
                 was_there = True
                 if overwrite:
                     logger.warning('%s found in the object, overwritting' % k)
-                    ivar = self.strike_points.header['info'][name]['i']
                 else:
                     logger.info('%s found in the object, skipping' % k)
                     continue
             # Loop over the strike points pairs
-            for ix in range(nx):
-                for iy in range(ny):
-                    if self.strike_points.header['counters'][ix, iy] > 0:
-                        n_strikes = \
-                            self.strike_points.header['counters'][ix, iy]
-                        remap_data = np.zeros((n_strikes, 1))
-                        remap_data[:, 0] = \
-                            self._map_interpolators[interpolator](
-                                self.strike_points.data[ix, iy][:, [ix1, ix2]])
-                        # self.strike_points.data[ip, ir][:, iiy])
-                        # append the remapped data to the object
-                        if was_there:
-                            self.strike_points.data[ix, iy][:, ivar] = \
-                                remap_data
-                        else:
-                            self.strike_points.data[ix, iy] = \
-                                np.append(self.strike_points.data[ix, iy],
-                                          remap_data, axis=1)
-            # Update the headers, if needed
-            if not was_there:
-                Old_number_colums = len(self.strike_points.header['info'])
-                # Take the original variable as base for the dictionary
-                extra_column = dict.fromkeys([name, ])
-                extra_column[name] = {
-                    'i': Old_number_colums,
-                    'units': '@Todo',
-                    'lonName': name,
-                    'shortName': name
-                }
-                extra_column[name]['i'] = Old_number_colums
-                # Update the header
-                self.strike_points.header['info'].update(extra_column)
-
+            if k.endswith('pix') and camera:
+                self.strike_points.df[name] = self._map_interpolators[k]((self.strike_points(['xcam','ycam']).value))
+            elif k.endswith('pix') and not camera:
+                logger.warning('Cannot remap %s in pixel space, no camera data' % k)
+            else:
+                self.strike_points.df[name] = self._map_interpolators[k]((self.strike_points(['x1','x2']).value))
+            
+            # Update the headers and info
+            self.strike_points.df.attrs['units'][name] = '@Todo'
+            self.strike_points.df.attrs['longName'][name] = name
+            self.strike_points.df.attrs['shortName'][name] = name
+            
     def remap_external_strike_points(self, strikes, overwrite: bool = True):
         """
         Remap the signal (or any external) StrikePoints
@@ -676,19 +697,13 @@ class FILDINPA_Smap(GeneralStrikeMap):
             logger.warning('27: Interpolators not calcualted. Calculating them')
             self._calculate_mapping_interpolators()
         # --- Proceed to remap
-        # Get the shape of the map
-        nx, ny = strikes.shape
-        # Get the index of the colums containing the scintillation position
-        ix1 = strikes.header['info']['x1']['i']
-        ix2 = strikes.header['info']['x2']['i']
         # Try to get the pixel position
-        try:
-            ix1pix = strikes.header['info']['xcam']['i']
-            ix2pix = strikes.header['info']['ycam']['i']
+        if 'xcam' in strikes.df.keys() and 'ycam' in strikes.df.keys():
             camera = True
-        except KeyError:
+        else:
             camera = False
         # Loop over the deseired variables
+        results = {}
         for k in self._map_interpolators.keys():
             # See if we need to overwrite
             name = 'remap_' + k
@@ -702,43 +717,15 @@ class FILDINPA_Smap(GeneralStrikeMap):
                     logger.info('%s found in the object, skipping' % k)
                     continue
             # Loop over the strike points pairs
-            for ix in range(nx):
-                for iy in range(ny):
-                    if strikes.header['counters'][ix, iy] > 0:
-                        n_strikes = \
-                            strikes.header['counters'][ix, iy]
-                        remap_data = np.zeros((n_strikes, 1))
-                        if not k.endswith('pix'):
-                            remap_data[:, 0] = \
-                                self._map_interpolators[k](
-                                    strikes.data[ix, iy][:, [ix1, ix2]])
-
-                        elif k.endswith('pix') and camera:
-                            remap_data[:, 0] = \
-                                self._map_interpolators[k](
-                                    strikes.data[ix, iy][:, [ix1pix, ix2pix]])
-                        # self.strike_points.data[ip, ir][:, iiy])
-                        # append the remapped data to the object
-                        if was_there:
-                            strikes.data[ix, iy][:, ivar] = remap_data.squeeze()
-                        else:
-                            strikes.data[ix, iy] = \
-                                np.append(strikes.data[ix, iy],
-                                          remap_data, axis=1)
-            # Update the headers, if needed
-            if not was_there:
-                Old_number_colums = len(strikes.header['info'])
-                # Take the original variable as base for the dictionary
-                extra_column = dict.fromkeys([name, ])
-                extra_column[name] = {
-                    'i': Old_number_colums,
-                    'units': '@Todo',
-                    'longName': name,
-                    'shortName': name
-                }
-                extra_column[name]['i'] = Old_number_colums
-                # Update the header
-                strikes.header['info'].update(extra_column)
+            if k.endswith('pix') and camera:
+                strikes.df[name] = self._map_interpolators[k]((strikes(('xcam','ycam')).value))
+            else:
+                strikes.df[name] = self._map_interpolators[k]((strikes(('x1','x2')).value))
+            
+            # Update the headers and info
+            strikes.df.attrs['units'][name] = '@Todo'
+            strikes.df.attrs['longName'][name] = name
+            strikes.df.attrs['shortName'][name] = name
 
     def  calculate_phaseSpace_to_pixelMatrix(self, gridPhaseSpace, gridPixel,
                                              limitation: float = 10.0,
@@ -820,7 +807,7 @@ class FILDINPA_Smap(GeneralStrikeMap):
         :param  ax_param: parameters for the axis beauty function. Note, labels
         of the color axis are hard-cored, if you want custom axis labels you
         would need to draw the plot on your own
-        :param  cMap: is None, Gamma_II will be used
+        :param  cMap: is None, Suite default will be used
         :param  nlev: number of levels for the contour
         :param  index_gyr: if present, reslution would be plotted along
         gyroradius given by gyroradius[index_gyr]
@@ -840,7 +827,7 @@ class FILDINPA_Smap(GeneralStrikeMap):
         ax_options.update(ax_params)
         
         if cmap is None:
-            cmap = ssplt.Gamma_II()
+            cmap = ssplt.default_cmap()
         # --- Plot the resolution
         if (index_x is None) and (index_y is None):
             fig, ax = plt.subplots(1, 2, sharex=True)
@@ -885,7 +872,8 @@ class FILDINPA_Smap(GeneralStrikeMap):
                 cont = subplot.contourf(
                     xAxisPlot, yAxisPlot,
                     res_matrix,
-                    levels=nlev, cmap=cmap
+                    levels=nlev_new, cmap=cmap,
+                    vmin=0, vmax=cmap_lim.get(key, None)
                 )
                 subplot = ssplt.axis_beauty(subplot, ax_options)
                 # Now place the color var in the proper position
@@ -906,7 +894,7 @@ class FILDINPA_Smap(GeneralStrikeMap):
                 yAxis = self.MC_variables[1].data
                 for var, subplot in zip(self._resolutions['variables'], ax):
                     key = var.name
-                    cmap = ssplt.Gamma_II()
+                    cmap = ssplt.default_cmap()
                     for i in index_x:
                         ssplt.p1D_shaded_error(
                             subplot, yAxis,
@@ -933,7 +921,7 @@ class FILDINPA_Smap(GeneralStrikeMap):
                 xAxis = self.MC_variables[0].data
                 for var, subplot in zip(self._resolutions['variables'], ax):
                     key = var.name
-                    cmap = ssplt.Gamma_II()
+                    cmap = ssplt.default_cmap()
                     for i in index_y:
                         ssplt.p1D_shaded_error(
                             subplot, xAxis,
@@ -1139,7 +1127,7 @@ class FILDINPA_Smap(GeneralStrikeMap):
         :param  ax_param: parameters for the axis beauty function. Note, labels
         of the color axis are hard-cored, if you want custom axis labels you
         would need to draw the plot on your own
-        :param  cMap: is None, Gamma_II will be used
+        :param  cMap: is None, default_cmap will be used
         :param  nlev: number of levels for the contour
         :param  ax_lim: Manually set the x and y axes, currently only works for making it bigger, not smaller
                        Should be given as ax_lim = {'xlim' : [x1,x2], 'ylim' : [y1,y2]}
@@ -1149,7 +1137,7 @@ class FILDINPA_Smap(GeneralStrikeMap):
         """
         # --- Initialise the settings:
         if cMap is None:
-            cmap = ssplt.Gamma_II()
+            cmap = ssplt.default_cmap()
         else:
             cmap = cMap
         ax_options = {
@@ -1237,7 +1225,7 @@ class FILDINPA_Smap(GeneralStrikeMap):
             fig, ax = plt.subplots()
         # - Get the color map
         if cmap is None:
-            cmap = ssplt.Gamma_II()
+            cmap = ssplt.default_cmap()
         # - Plot the stuff
 
         self.instrument_function.sel(**par2).plot.imshow(ax=ax, cmap=cmap,

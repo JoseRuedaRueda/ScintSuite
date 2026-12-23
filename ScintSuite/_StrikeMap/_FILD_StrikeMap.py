@@ -10,7 +10,7 @@ import xarray as xr
 from scipy.signal import convolve
 from ScintSuite._SideFunctions import createGrid, gkern
 from ScintSuite._StrikeMap._FILD_INPA_ParentStrikeMap import FILDINPA_Smap
-from ScintSuite.SimulationCodes.FILDSIM.execution import get_energy
+from ScintSuite.SimulationCodes.Common import get_energy
 import ScintSuite.errors as errors
 logger = logging.getLogger('ScintSuite.FILDsmap')
 try:
@@ -118,6 +118,7 @@ class Fsmap(FILDINPA_Smap):
             self.load_strike_points()
         if self._resolutions is None:
             self.calculate_phase_space_resolution()
+        logger.info('Starting the calculation of the FILD weight function')
         # --- Prepare the grid
         nxs, nys, xedgess, yedgess = createGrid(**grid_options_scint)
         xcenterss = (xedgess[:-1] + xedgess[1:]) * 0.5
@@ -157,7 +158,7 @@ class Fsmap(FILDINPA_Smap):
                 if names[k] == 'energy' or names[k] == 'e0':
                     eff = efficiency(dummy).values
                 elif names[k] == 'gyroradius':
-                    energy = get_energy(dummy, B, A, Z) / 1000.0
+                    energy = get_energy(dummy, B, A, Z).to('keV').value
                     eff = efficiency(energy).values
             logger.info('Considering scintillator efficiency in W')
         else:
@@ -281,7 +282,7 @@ class Fsmap(FILDINPA_Smap):
         else:
             logger.info('Using Smap strikes')
         # --- Calculate camera position, if not done outside:
-        if 'xcam' not in self.strike_points.header['info'].keys():
+        if 'xcam' not in self.strike_points.df.keys():
             self.strike_points.calculate_pixel_coordinates(
                 self.CameraCalibration)
         else:
@@ -295,10 +296,6 @@ class Fsmap(FILDINPA_Smap):
         gridT = self._grid_interp['transformation_matrix'][nameT+'_grid']
         camera_frame = Tmatrix.shape[2:4]
         # --- Get the index of the different colums
-        jpx = self.strike_points.header['info']['ycam']['i']
-        jpy = self.strike_points.header['info']['xcam']['i']
-        jX = self.strike_points.header['info']['remap_pitch']['i']
-        jY = self.strike_points.header['info']['remap_gyroradius']['i']
         # Block 1: Preparation phase -------------------------------------------
         # --- Prepare the grids
         # - Edges
@@ -333,7 +330,7 @@ class Fsmap(FILDINPA_Smap):
                     continue
                 
                 if efficiency is not None:
-                    energy = get_energy(yCen[jypinhole], B, A, Z) / 1000.0
+                    energy = get_energy(yCen[jypinhole], B, A, Z).to('keV').value
                     eff = efficiency(energy).values
                 else:
                     eff = 1.0
@@ -341,8 +338,12 @@ class Fsmap(FILDINPA_Smap):
 
                 # --- Get the ideal camera frame
                 H, xpixel, ypixel = np.histogram2d(
-                    self.strike_points.data[jxpinhole, jypinhole][:, jpx],
-                    self.strike_points.data[jxpinhole, jypinhole][:, jpy],
+                    self.strike_points.get_from_df('ycam',
+                                                    gyroradius_index=jypinhole,
+                                                    XI_index=jxpinhole).value,
+                    self.strike_points.get_from_df('xcam',
+                                                    gyroradius_index=jypinhole,
+                                                    XI_index=jxpinhole).value,
                     bins=[pxEdges, pyEdges], weights=w)
                 # --- Defocus camera frame if needed
                 if sigmaOptics > 0.01:
@@ -399,7 +400,8 @@ class Fsmap(FILDINPA_Smap):
                     keyToEval = 'ys'
                 # Now move to energy
                 xToEval = self.instrument_function[keyToEval]
-                energyToEval = get_energy(xToEval.values, B, A, Z)
+                # @TODO: Check this units after chaingng to unyt, I think the fit expected ev? (if not it was wrong before)
+                energyToEval = get_energy(xToEval.values, B, A, Z).to('keV').value
                 scaleFactor = fit.eval(x=energyToEval)
 
             scaleFactor = xr.DataArray(scaleFactor, dims=keyToEval,

@@ -104,15 +104,17 @@ class ScintillatorEfficiency:
         self.data = read_scintillator_efficiency(file, verbose)
         logger.info('Reading efficiency file: ' + file)
 
-    def __call__(self, E, kwargs: dict = {}):
+    def __call__(self, E, **kwargs):
         """
         Wrap the interpolator.
 
-        By default, extrapolation is selected
+        By default, clip to edge value is applied, but it can be changed by passing the `kwargs` dictionary to the interpolator.
+        
         :param E: input energy, in keV
         :param kwargs: optional arguments for the interpolator
         :return: interpolated vallues
         """
-        kwargs2 = {'fill_value': 'extrapolate'}
+        method = kwargs.pop('method', 'linear')
+        kwargs2 = {'fill_value': (self.data.values[0], self.data.values[-1])}
         kwargs2.update(kwargs)
-        return self.data.interp(E=E, kwargs=kwargs2)
+        return self.data.interp(E=E, method=method, kwargs=kwargs2,)

@@ -91,10 +91,10 @@ class GeneralStrikeMap(XYtoPixel):
             elif self._header['diagnostic'] == 'iHIBP':
                 variables_to_remap = ('x1', 'x2')
                 # ToDo. Set here the to proper iHIBP variables
-        self.setRemapVariables(variables_to_remap, verbose=False)
         self._grid_interp = None  # allocate the atribute for latter
         self._map_interpolators = None
-        # set tje shape of the map
+        self.setRemapVariables(variables_to_remap, verbose=False)
+        # set the shape of the map
         self._shape = self._header['shape']
         try:
             self._MC_variables = self._header['MC_variables']
@@ -111,6 +111,8 @@ class GeneralStrikeMap(XYtoPixel):
         :param  variables_to_remap: tuple contianing the name of the 2 selected
             variables
         """
+        if verbose:
+            logger.warning('VERBOSE input is deprecated, will raise an error in 2.0.0')
         try:
             self._to_remap = [self._data[name] for name in variables_to_remap]
         except KeyError:
@@ -119,7 +121,7 @@ class GeneralStrikeMap(XYtoPixel):
         
             raise errors.NotValidInput(text)
         self._remap_var_names = variables_to_remap
-        if verbose:
+        if self._grid_interp is not None:
             logger.warning('Please call interp_grid to update the interpolators')
 
     def interp_grid(self, frame_shape, method: int = 2,
@@ -154,6 +156,8 @@ class GeneralStrikeMap(XYtoPixel):
                 'var1_var2': 4D tensor for the remap to var1_var2
             }
         """
+        if verbose:
+            logger.warning('VERBOSE input is deprecated, will raise an error in 2.0.0')
         # ---- Check inputs
         if self._coord_pix['x'] is None:
             raise Exception('Transform to pixel the strike map before')
@@ -169,7 +173,6 @@ class GeneralStrikeMap(XYtoPixel):
             interpolator = scipy_interp.CloughTocher2DInterpolator
         else:
             raise errors.NotValidInput('Not recognized interpolation method')
-
         logger.debug('Using %s interpolation of the grid' % met)
         if self._grid_interp is not None:
             if self._grid_interp['method'] != met:
@@ -208,7 +211,6 @@ class GeneralStrikeMap(XYtoPixel):
             new_dict = dict.fromkeys(variables_to_interpolate)
             self._grid_interp.update(new_dict)
             self._grid_interp['interpolators'].update(new_dict)
-
         for coso in variables_to_interpolate:  # For you lina ;)
             try:
                 dummy2 = \
@@ -233,7 +235,6 @@ class GeneralStrikeMap(XYtoPixel):
             self._calculate_transformation_matrix(
                 MC_number, variables_to_interpolate, grid_options,
                 frame_shape, limitation)
-
     def export_spatial_coordinates(self, Geom=None, units: str = 'mm',
                                    file_name_save: str = None,
                                    filename: str = 'Map.txt'):
@@ -516,6 +517,39 @@ class GeneralStrikeMap(XYtoPixel):
         plt.draw()
         return ax
 
+    def plot_avgIniGyrophase(self, ax=None, bin_width: float = 0.01, **kwargs):
+        """
+        Plot the initial gyrophase of all markers.
+
+        Alex Reyner Viñolas: areyner@us.es
+
+        :param  ax: Axes where to plot
+        :param  bin_width: size of the gyrophase boxes 
+        """
+        if ax is None:
+            fig, ax = plt.subplots()
+
+        map = self.strike_points
+        column_to_plot = map.header['info']['beta']['i']
+        nalpha, ngyr = map.header['counters'].shape
+        index_gyr = range(ngyr)
+        index_pitch = range(nalpha)
+        gyros = np.empty(shape=1)
+        for ig in index_gyr:
+            for ia in index_pitch:
+                if map.header['counters'][ia, ig] > 6:
+                    dat = map.data[ia, ig][:, column_to_plot]
+                    gyros = np.append(gyros, dat)
+
+        bins = np.arange(0, 2*np.pi+bin_width, bin_width)
+        hist = np.histogram(gyros, bins)
+
+        ax.stairs(*hist, **kwargs)
+
+        return ax
+
+
+    
     # --------------------------------------------------------------------------
     # --- Private methods
     # --------------------------------------------------------------------------
@@ -523,7 +557,7 @@ class GeneralStrikeMap(XYtoPixel):
                                          variables: tuple,
                                          grid_options: dict,
                                          frame_shape: tuple,
-                                         limitation: float = 12.0,
+                                         limitation: float = 50.0,
                                          overwrite: bool = True):
         """
         Calculate the transformation matrix from camera pixel to phase space

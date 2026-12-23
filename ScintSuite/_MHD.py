@@ -158,7 +158,7 @@ class SAWc():
     
     def plot(self, t: float, ax: Optional[plt.Axes] = None, 
              line_params: dict={}, 
-             units: str = 'kHz', rotationCorrected=True,)-> plt.Axes:
+             units: str = 'kHz', rotationCorrected=True,fmax = None)-> plt.Axes:
         """
         Plot the SAW on the given axis
         """
@@ -166,8 +166,9 @@ class SAWc():
         plot_options = {
             'lw': '0.75',
             'color': 'k',
-            'ls': '--',
-            'label': '__no_name__'
+            'ls': '-',
+            'label': '__no_name__',
+            # 'marker': 'o',
         }
         plot_options.update(line_params)
         # Prepare the scale factor
@@ -195,10 +196,20 @@ class SAWc():
                 self.data['fMin%s'%keyToPlot].sel(t=t, method='nearest')
                 *factors[units],
                 **plot_options)
-        ax.plot(self.data.rho, 
-                self.data['fMax%s'%keyToPlot].sel(t=t, method='nearest')
-                *factors[units],
-                **plot_options)
+        plot_options['label'] = '__no_name__'
+        if fmax is not None:
+            freqs = self.data['fMax%s'%keyToPlot].sel(t=t, method='nearest') * factors[units]
+            for i in range(freqs.shape[1]):
+                flags = freqs[:, i] < fmax
+                ax.plot(self.data.rho[flags], 
+                        freqs[:, i][flags],
+                        **plot_options)
+        else:
+
+            ax.plot(self.data.rho, 
+                    (self.data['fMax%s'%keyToPlot].sel(t=t, method='nearest')
+                    *factors[units]),
+                    **plot_options)
         if corrected:
             color = plot_options.pop('color')
             colors = ['r', 'g', 'y', 'k']
@@ -223,7 +234,7 @@ class SAWc():
         else:
             ax.set_xlim(oldXlim)
             ax.set_ylim(oldYlim)
-        fig.show()
+        # fig.show()
         return ax
 
     def to_h5(self, filename: str):
@@ -280,7 +291,10 @@ class MHDmode():
         elif transpFile is not None:
             logger.debug('Using transpFile: %s', transpFile)
             logger.warning('Using ni and Ti from TRANSP!!! ignoring loadTi and calcNi')
+            self.calcNi = False
+            self.loadTi = False
             self._read_from_database(q_prof_options=q_prof_options) # Read first eveything from the database
+            self._read_transp(transpFile) # overwrite the profiles with the transp ones
             
         else:
             self._read_from_database()
@@ -471,7 +485,7 @@ class MHDmode():
         """
         data = xr.load_dataset(omfitFile)
         data = data.rename({'time':'t'})
-        data['t'].values[:] /= 1.0e3
+        data = data.assign_coords({'t': data['t'].values.astype(float)/1000.0})
         # --- Densities
         if 'n_e' in data:
             logger.debug('Using n_e from omfit file')
@@ -551,7 +565,9 @@ class MHDmode():
         Read from an omfit file
         """
         data = xr.open_dataset(transpFile)
+        data = data.assign_coords({'X': data['X'].isel(TIME3=0).values, 'XB': data['XB'].isel(TIME3=0).values})
         data = data.rename({'TIME3':'t', 'X': 'rho'})
+        
         # electron density
         self._ne = xr.Dataset()
         self._ne['data'] = data['NE']/1e13
@@ -574,7 +590,8 @@ class MHDmode():
         self._ti['uncertainty'] = 0.0
         # q-profile
         self._q = xr.Dataset()
-        self._q['data'] = data['Q']
+        self._q['rho'] = data['rho']
+        self._q['data'] = data['Q'].interp(XB=data['rho'])
         self._q.attrs['units'] = '1'
         self._q['uncertainty'] = 0.0
         # Rotation

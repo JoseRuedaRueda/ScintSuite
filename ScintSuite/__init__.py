@@ -17,10 +17,20 @@ import shutil
 # -----------------------------------------------------------------------------
 # %% Read the settings file
 # -----------------------------------------------------------------------------
-home = os.getenv("ScintSuitePath")
-if home is None:
-    home = os.path.join(os.getenv("HOME"), 'ScintSuite')
+# home = os.getenv("ScintSuitePath")
+# if home is None:
+#     home = os.path.join(os.getenv("HOME"), 'ScintSuite')
+# Get the path to this init file
+home = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+# ../Data/MyDataTemplates/Settings.yml
+defaultSettings = os.path.join(home, 'Data', 'MyDataTemplates', 'Settings.yml')
 UserSettings = os.path.join(home, 'Settings.yml')
+
+
+# If the settings file does not exist, copy the default one
+if not os.path.isfile(UserSettings):
+    shutil.copy(defaultSettings, UserSettings)
+
 with open(UserSettings, 'r') as stream:
     try:
         settings = yaml.safe_load(stream)
@@ -121,6 +131,7 @@ import ScintSuite.SimulationCodes.Common as simcom
 import ScintSuite.SimulationCodes.TRANSP as transp
 import ScintSuite.SimulationCodes.OWCF as OWCF
 import ScintSuite.SimulationCodes.alcon as alcon
+import ScintSuite.SimulationCodes.efit as efit
 from ScintSuite._MULTIPOW import MULTIPOW
 
 try:
@@ -181,9 +192,9 @@ del m
 ## ------------------------------------------------------------------------
 # --- PRINT SUITE VERSION
 # -------------------------------------------------------------------------
-logger.info('-... .. . -. ...- . -. .. -.. ---')
-logger.info('VERSION: ' + version + ' ' + codename)
-logger.info('.-- . .-.. .-.. -.-. --- -- .')
+Suite_logger.info('-... .. . -. ...- . -. .. -.. ---')
+Suite_logger.info('VERSION: ' + version + ' ' + codename)
+Suite_logger.info('.-- . .-.. .-.. -.-. --- -- .')
 ver.printGITcommit()
 ## ------------------------------------------------------------------------
 # --- Initialise plotting options
@@ -191,7 +202,11 @@ ver.printGITcommit()
 # It seems that with some matplotlib installations, this could fail, so let
 # us make just a try
 try:
-    plt.plotSettings()
-except:
-   logger.warning('28: It was not possible to initialise the plotting ' +
-                  'settings')
+    if 'defaultPlotStyle' in settings['UserPlotStyles'].keys():
+        pltStyle = settings['UserPlotStyles']['defaultPlotStyle']
+    else:
+        pltStyle = 'software'
+    plt.plotSettings(pltStyle)
+except Exception as e:
+   Suite_logger.warning('28: It was not possible to initialise the plotting ' +
+                  'settings. Exception found: ' + str(e))

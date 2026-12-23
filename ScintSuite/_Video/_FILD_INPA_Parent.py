@@ -33,6 +33,10 @@ import ScintSuite._Paths as p
 from ScintSuite._Machine import machine
 pa = p.Path(machine)
 del p
+import tarfile
+import json
+import tempfile
+
 
 logger = logging.getLogger('ScintSuite.Video')
 
@@ -158,11 +162,12 @@ class FIV(BVO):
         bt[btflags] = np.nanmean(bt)
         bpflags = np.isnan(bp)
         bp[bpflags] = np.nanmean(bp)
-        bnan = brflags + bzflags + btflags + bpflags
+        bnan = (brflags + bzflags + btflags + bpflags).flatten()
         # 
         if np.sum(bnan) > 0:
             logger.warning('The magnetic field was not calculated in some points. The mean value was used instead for those points')        
         
+
         # Save the data in the array
         self.BField = xr.Dataset()
         self.BField['BR'] = xr.DataArray(np.array(br).squeeze(), dims=('t'),
@@ -207,6 +212,8 @@ class FIV(BVO):
 
         :return full_name_smap: Name of the used strike map
         """
+        if verbose:
+            logger.warning("VERBOSE option is deprecated, please avoid using it. it will raise an error in 2.0.0")
         # # Get Bangles
         # if self.Bangles is None:
         #     self._getB()
@@ -241,13 +248,12 @@ class FIV(BVO):
         smap_folder = self.strikemap.attrs['smap_folder']
         full_name_smap = os.path.join(smap_folder, name__smap)
 
-        if verbose:
-            theta_calculated = self.Bangles['theta'].values[frame_index]
-            phi_calculated = self.Bangles['phi'].values[frame_index]
-            print('Calculated theta: ', theta_calculated)
-            print('Used theta: ', theta_used)
-            print('Calculated phi: ', phi_calculated)
-            print('Used phi: ', phi_used)
+        theta_calculated = self.Bangles['theta'].values[frame_index]
+        phi_calculated = self.Bangles['phi'].values[frame_index]
+        logger.debug('Calculated theta: ', theta_calculated)
+        logger.debug('Used theta: ', theta_used)
+        logger.debug('Calculated phi: ', phi_calculated)
+        logger.debug('Used phi: ', phi_used)
 
         return full_name_smap
 
@@ -302,7 +308,9 @@ class FIV(BVO):
                    flagAverage:bool = False,
                    normalise=None,
                    smap_labels: bool = False,
-                   rotate_frame: bool = False):
+                   rotate_frame: bool = False,
+                   plot_scintillator=False,
+                   plot_fast_channels=False,):
         """
         Plot a frame from the loaded frames
 
@@ -313,7 +321,7 @@ class FIV(BVO):
 
         :param  frame_number: Number of the frame to plot (option 1)
         :param  ax: Axes where to plot, is none, just a new axes will be created
-        :param  ccmap: colormap to be used, if none, Gamma_II from IDL
+        :param  ccmap: colormap to be used, if none, default from IDL
         :param  strike_map: StrikeMap to plot:
             -  # 'auto': The code will load the Smap corresponding to the theta
             phi angles. Note, the angles should be calculated, so the remap,
@@ -359,8 +367,7 @@ class FIV(BVO):
             RemoveAxisTicksLabels=RemoveAxisTicksLabels,
             flagAverage=flagAverage,
             normalise=normalise, 
-            rotate_frame=rotate_frame
-        )
+            rotate_frame=rotate_frame, )
         # Get the frame number
         if t is not None:
             frame_index = np.argmin(abs(self.exp_dat['t'].values - t))
@@ -390,7 +397,11 @@ class FIV(BVO):
             # Plot the map
             smap.plot_pix(ax=ax, marker_params=smap_marker_params,
                           line_params=smap_line_params, labels=smap_labels)
-
+            
+        if plot_scintillator and self.scintillator is not None:
+            self.scintillator.plot_pix(ax=ax,)
+        if plot_fast_channels and self.PMTcalibration is not None:
+            self.PMTcalibration.plot_pix(ax=ax, color='w')
         # Set 'original' limits:
         ax.set_xlim(xlim)
         ax.set_ylim(ylim)
@@ -474,7 +485,7 @@ class FIV(BVO):
             dummy = dummy.copy()/dummy.max()  # To avoid modifying the video
         # --- Check the colormap
         if ccmap is None:
-            cmap = ssplt.Gamma_II()
+            cmap = ssplt.default_cmap()
         else:
             cmap = ccmap
         # --- Prepare the scale:
@@ -873,7 +884,7 @@ class FIV(BVO):
         self.BField.to_netcdf(filename)
 
     def export_remap(self, folder: str = None, clean: bool = False,
-                     overwrite: bool = False):
+                     overwrite: bool = False, export_frames: bool = False):
         """
         Export remap file
 
@@ -881,6 +892,7 @@ class FIV(BVO):
             recommended to leave it as None
         :param  clean: delete the netCDF files and leave only the .tar file
         :param  overwrite: ignore old files, if present
+        :param  save_frames: save also the camera frames, if wanted
         """
         if folder is None:
             folder = os.path.join(pa.Results, str(self.shot), self.diag,
@@ -890,6 +902,7 @@ class FIV(BVO):
         magField = os.path.join(folder, 'Bfield.nc')
         magFieldAngles = os.path.join(folder, 'BfieldAngles.nc')
         strikemaps = os.path.join(folder, 'strikeMaps.nc')
+        frames = os.path.join(folder, 'frames.nc')
         remap = os.path.join(folder, 'remap.nc')
         calibration = os.path.join(folder, 'CameraCalibration.nc')
         versionFile = os.path.join(folder, 'version.txt')
@@ -937,6 +950,13 @@ class FIV(BVO):
             tar.add(magField, arcname='Bfield.nc')
             tar.add(magFieldAngles, arcname='BfieldAngles.nc')
             tar.add(strikemaps, arcname='strikeMaps.nc')
+        if export_frames:
+            logger.warning('Exporting camera frames. ' \
+                'This might be memory-heavy.')
+            self.exp_dat.attrs.clear()
+            self.exp_dat.to_netcdf(frames)
+            tar.add(frames, arcname='frames.nc')
+
         tar.add(remap, arcname='remap.nc')
         tar.add(calibration, arcname='CameraCalibration.nc')
         tar.add(versionFile, arcname='version.txt')
@@ -954,6 +974,9 @@ class FIV(BVO):
             os.remove(magField)
             os.remove(magFieldAngles)
             os.remove(strikemaps)
-            os.remove(remap)
+            os.remove(frames)
             os.remove(calibration)
             os.remove(versionFile)
+            if export_frames:
+                os.remove(remap)
+                

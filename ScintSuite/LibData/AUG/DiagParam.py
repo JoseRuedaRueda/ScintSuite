@@ -23,10 +23,58 @@ num_of_gyrotrons = 8  # Number of gyrotrons available in AUG.
 # -----------------------------------------------------------------------------
 #                           FILD PARAMETERS
 # -----------------------------------------------------------------------------
-_fild1 = {'path': '/shares/experiments/aug-rawfiles/FIT/',  # Path for the video files
-          'camera': 'PHANTOM',  # Type of used camera
-          'extension': lambda shot:\
-          '_v710.cin' if shot < 41202 else '_ID9404.cin',  # Extension of the video
+
+
+def _FILD1_path(shot=42000):
+    """
+    Contain hardcored paths of were FILD1 data is stored
+
+    Last update: 16/07/2026
+    """
+    if shot < 44300:
+        path = '/shares/experiments/aug-rawfiles/FIT/'
+    elif shot >= 44300:
+        path = '/shares/experiments/aug-rawfiles/FIL/FILD1'
+    else:
+        raise errors.NotValidInput('Wrong shot number?')
+    return path
+
+
+def _FILD1_extension(shot=42000):
+    """
+    Contain hardcored extensions of were FILD1 data is stored
+
+    Last update: 16/07/2026
+    """
+    if shot < 41202:
+        ext = '_v710.cin'
+    elif 41202 <= shot < 44300:
+        ext = '_ID9404.cin'
+    elif shot >= 44300:
+        ext = '.nc'
+    else:
+        raise errors.NotValidInput('Wrong shot number?')
+    return ext
+
+
+def _FILD1_camera(shot=42000):
+    """
+    Contain hardcored extensions of FILD1 installed camera
+
+    Last update: 16/07/2026
+    """
+    if shot < 44444:
+        cam = 'PHANTOM'
+    elif shot >= 44444:
+        cam = 'XIMEA'
+    else:
+        raise errors.NotValidInput('Wrong shot number?')
+    return cam
+
+
+_fild1 = {'path': _FILD1_path,  # Path for the video files
+          'camera': _FILD1_camera,  # Type of used camera
+          'extension': _FILD1_extension,  # Extension of the video
           'label': 'FILD1',  # Label for the diagnostic, for FILD6 (rFILD)
           'diag': 'FHC',  # name of the diagnostic for the fast channel
           'channel': 'FILD3_',  # prefix of the name of each channel (shotfile)
